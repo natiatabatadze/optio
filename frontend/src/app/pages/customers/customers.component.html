@@ -1,0 +1,78 @@
+@if (toast()) {
+  <div class="toast">{{ toast() }}</div>
+}
+
+<div class="page-header">
+  <div class="header-left">
+    <span class="page-title">Customers</span>
+    @if (customers().length) {
+      <span class="total-badge">{{ customers().length }} total</span>
+    }
+  </div>
+  <div class="pagination">
+    <button class="page-btn" (click)="prevPage()" [disabled]="page() === 0">‹</button>
+    <span class="page-info">
+      {{ pageStart() }}–{{ pageEnd() }} of {{ customers().length }}
+    </span>
+    <button class="page-btn" (click)="nextPage()" [disabled]="page() >= totalPages() - 1">›</button>
+    <span class="page-count">Page {{ page() + 1 }} / {{ totalPages() }}</span>
+  </div>
+</div>
+
+<div class="customer-grid">
+  @for (c of pagedCustomers(); track c.id) {
+    <div class="cust-card" [class.inactive]="!c.isActive" [class.pending]="pendingId() === c.id">
+      <div class="card-header">
+        <div>
+          <div class="cust-name">{{ c.name }}</div>
+          <div class="cust-id">{{ c.id }}</div>
+        </div>
+        <span class="status" [class.active]="c.isActive">{{ c.isActive ? 'Active' : 'Inactive' }}</span>
+      </div>
+
+      <div class="stats">
+        <div class="stat">
+          <span class="stat-label">Spent</span>
+          <span class="stat-val">₾{{ c.totalSpent | number }}</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Transactions</span>
+          <span class="stat-val">{{ c.transactionCount }}</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Last Activity</span>
+          <span class="stat-val">{{ c.lastTransactionDate ? (c.lastTransactionDate | date:'dd/MM/yy') : '—' }}</span>
+        </div>
+      </div>
+
+      <div class="card-actions">
+        <button class="act-btn" (click)="addTxn(c.id, 500)">+₾500</button>
+        <button class="act-btn" (click)="addTxn(c.id, 2000)">+₾2000</button>
+        <button class="act-btn act-danger" (click)="makeInactive(c.id)">120d Inactive</button>
+      </div>
+
+      @if (pendingId() === c.id) {
+        <div class="card-updating">updating…</div>
+      }
+    </div>
+  }
+  @empty {
+    <div class="no-data">
+      No customers yet. Click "Seed All Data" to add test customers.
+    </div>
+  }
+</div>
+
+@if (totalPages() > 1) {
+  <div class="pagination-footer">
+    <button class="page-btn" (click)="prevPage()" [disabled]="page() === 0">‹</button>
+    @for (p of visiblePages(); track $index) {
+      @if (p === null) {
+        <span class="page-ellipsis">…</span>
+      } @else {
+        <button class="page-num" [class.active]="p === page()" (click)="page.set(p)">{{ p + 1 }}</button>
+      }
+    }
+    <button class="page-btn" (click)="nextPage()" [disabled]="page() >= totalPages() - 1">›</button>
+  </div>
+}

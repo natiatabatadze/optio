@@ -1,0 +1,62 @@
+<div class="overlay" (click)="cancelled.emit()"></div>
+
+<div class="modal">
+  <div class="modal-header">
+    <div class="modal-title">Edit Members — <span class="seg-name">{{ segmentName }}</span></div>
+    <button class="close-btn" (click)="cancelled.emit()">×</button>
+  </div>
+
+  <div class="search-row">
+    <input
+      class="search-input"
+      type="text"
+      placeholder="Search by name or ID…"
+      [ngModel]="search()"
+      (ngModelChange)="search.set($event)"
+    />
+    <div class="bulk-btns">
+      <button class="bulk-btn" (click)="selectAll()">Select all</button>
+      <button class="bulk-btn" (click)="clearAll()">Clear all</button>
+    </div>
+  </div>
+
+  <div class="list-container">
+    @for (c of filtered(); track c.id) {
+      <div class="customer-row" [class.selected]="isSelected(c.id)" (click)="toggle(c.id)">
+        <div class="checkbox" [class.checked]="isSelected(c.id)">
+          @if (isSelected(c.id)) { ✓ }
+        </div>
+        <div class="c-info">
+          <span class="c-name">{{ c.name }}</span>
+          <span class="c-id">{{ c.id }}</span>
+        </div>
+        @if (wasOriginal(c.id) && !isSelected(c.id)) {
+          <span class="badge remove">remove</span>
+        }
+        @if (!wasOriginal(c.id) && isSelected(c.id)) {
+          <span class="badge add">add</span>
+        }
+      </div>
+    }
+    @empty {
+      <div class="list-empty">No customers match your search</div>
+    }
+  </div>
+
+  <div class="modal-footer">
+    <div class="diff-summary">
+      @if (hasChanges()) {
+        @if (toAdd() > 0) { <span class="added">+{{ toAdd() }} to add</span> }
+        @if (toRemove() > 0) { <span class="removed">−{{ toRemove() }} to remove</span> }
+      } @else {
+        <span class="no-changes">No changes</span>
+      }
+    </div>
+    <div class="footer-btns">
+      <button class="btn btn-cancel" (click)="cancelled.emit()" [disabled]="saving()">Cancel</button>
+      <button class="btn btn-apply" (click)="apply()" [disabled]="saving() || !hasChanges()">
+        @if (saving()) { Saving… } @else { Apply Changes }
+      </button>
+    </div>
+  </div>
+</div>

@@ -1,0 +1,93 @@
+<div class="modal-overlay" (click)="onOverlayClick($event)">
+  <div class="modal-box">
+
+    <div class="modal-header">
+      <span class="modal-title">{{ isEdit ? 'Edit Segment' : 'New Segment' }}</span>
+      <button class="close-btn" (click)="cancelled.emit()">×</button>
+    </div>
+
+    <div class="modal-body">
+
+      <div class="field-row">
+        <div class="field">
+          <label>Name</label>
+          <input [(ngModel)]="name" (ngModelChange)="onNameInput()" placeholder="e.g. Active Buyers" />
+        </div>
+        <div class="field field-id">
+          <label>ID <span class="hint">{{ isEdit ? 'read-only' : 'auto' }}</span></label>
+          <input [(ngModel)]="id" [disabled]="isEdit" placeholder="active-buyers" />
+        </div>
+      </div>
+
+      <div class="field">
+        <label>Type</label>
+        <div class="type-toggle">
+          <label class="type-opt" [class.active]="type === 'dynamic'">
+            <input type="radio" [(ngModel)]="type" value="dynamic" /> Dynamic
+            <span class="type-hint">auto-recalculated on changes</span>
+          </label>
+          <label class="type-opt" [class.active]="type === 'static'">
+            <input type="radio" [(ngModel)]="type" value="static" /> Static
+            <span class="type-hint">frozen snapshot, manual refresh</span>
+          </label>
+        </div>
+      </div>
+
+      @if (type === 'dynamic') {
+        <div class="field">
+          <div class="field-header">
+            <label>Rules</label>
+            <button class="add-btn" (click)="addRule()">+ Add rule</button>
+          </div>
+          <div class="rules-builder">
+            @for (rule of rules; track $index; let i = $index) {
+              <div class="rule-row">
+                <select [(ngModel)]="rule.field" class="sel-field">
+                  @for (f of FIELDS; track f.value) {
+                    <option [value]="f.value">{{ f.label }}</option>
+                  }
+                </select>
+                <select [(ngModel)]="rule.operator" class="sel-op">
+                  @for (op of OPERATORS; track op.value) {
+                    <option [value]="op.value">{{ op.label }}</option>
+                  }
+                </select>
+                <input type="number" [(ngModel)]="rule.value" class="rule-val" />
+                <button class="rm-btn" (click)="removeRule(i)">×</button>
+              </div>
+            }
+            @if (!rules.length) {
+              <div class="rules-empty">No rules — matches all customers</div>
+            }
+          </div>
+        </div>
+
+        @if (candidateDeps.length) {
+          <div class="field">
+            <label>Depends On <span class="hint">intersection ∩ with selected segments</span></label>
+            <div class="deps-grid">
+              @for (seg of candidateDeps; track seg.id) {
+                <label class="dep-check" [class.checked]="deps.has(seg.id)">
+                  <input type="checkbox" [checked]="deps.has(seg.id)" (change)="toggleDep(seg.id)" />
+                  <span class="dep-name">{{ seg.name }}</span>
+                  <span class="dep-type" [class.static]="seg.type === 'static'">
+                    {{ seg.type === 'static' ? 'S' : 'D' }}
+                  </span>
+                </label>
+              }
+            </div>
+          </div>
+        }
+      }
+
+    </div>
+
+    <div class="modal-footer">
+      <button class="btn btn-ghost" (click)="cancelled.emit()">Cancel</button>
+      <button class="btn btn-primary" (click)="save()" [disabled]="!name.trim() || !id.trim()">
+        {{ isEdit ? 'Save changes' : 'Create segment' }}
+      </button>
+    </div>
+
+  </div>
+</div>

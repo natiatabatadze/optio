@@ -1,0 +1,30 @@
+@if (toast()) {
+  <div class="toast">{{ toast() }}</div>
+}
+
+<div class="sim-bar">
+  <div class="sim-case">
+    <span class="sim-label">Setup</span>
+    <span class="sim-desc">Seed segments + customers, reset state</span>
+    <button class="btn btn-primary" (click)="seedAll()" [disabled]="loading()">Seed All Data</button>
+  </div>
+
+  <div class="sim-case">
+    <span class="sim-label">Large Import</span>
+    <span class="sim-desc">+20K customers · 40 × 500 chunks · direct recalc</span>
+    <button class="btn btn-outline btn-scale" (click)="simulate20k()" [disabled]="loading()">Add 20K Customers</button>
+  </div>
+
+  <div class="sim-case">
+    <span class="sim-label">Large Batch Edit</span>
+    <span class="sim-desc">20K updates → single SADD → 3s debounce → 40 chunks</span>
+    <button class="btn btn-outline btn-scale" (click)="update20k()" [disabled]="loading()">Edit 20K Customers</button>
+  </div>
+
+  <div class="sim-case sim-case--last">
+    <span class="sim-label">Clear All Data</span>
+    <span class="sim-desc">Delete all customers, segments, memberships, deltas</span>
+    <button class="btn btn-danger" (click)="clearAll()" [disabled]="loading()">Clear All Data</button>
+  </div>
+
+</div>

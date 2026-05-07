@@ -1,0 +1,218 @@
+@if (toast()) {
+  <div class="toast">{{ toast() }}</div>
+}
+
+<div class="main-grid">
+
+  <!-- LEFT: Segment List -->
+  <div class="panel segments-panel">
+    <div class="panel-header">
+      <span>Segments</span>
+      <div class="panel-header-right">
+        <span class="pill">{{ segments().length }}</span>
+        <button class="new-seg-btn" (click)="openCreate()" title="New segment">+</button>
+      </div>
+    </div>
+    <div class="seg-list">
+      @for (seg of segments(); track seg.id) {
+        <div class="seg-item" [class.active]="selectedId() === seg.id" (click)="select(seg.id)">
+          <div class="seg-row">
+            <span class="seg-name">{{ seg.name }}</span>
+            <div class="seg-item-actions">
+              <span class="seg-type" [class.static]="seg.type === 'static'">
+                {{ seg.type === 'static' ? 'STATIC' : 'DYN' }}
+              </span>
+              <button class="icon-btn" (click)="openEdit(seg, $event)" title="Edit">✎</button>
+              <button class="icon-btn del" (click)="deleteSegment(seg, $event)" title="Delete">×</button>
+            </div>
+          </div>
+          <div class="seg-meta">
+            <span class="seg-count">{{ seg.memberCount }} members</span>
+            @if (seg.dependsOn.length) {
+              <span class="seg-dep" [title]="seg.dependsOn.join(', ')">⛓ {{ seg.dependsOn.length }} dep</span>
+            }
+          </div>
+        </div>
+      }
+      @empty {
+        <div class="list-empty">No segments yet.<br>Click "Seed All Data".</div>
+      }
+    </div>
+  </div>
+
+  <!-- CENTER: Detail -->
+  <div class="panel detail-panel">
+    @if (selectedSegment(); as seg) {
+      <div class="detail-scroll">
+        <div class="detail-top">
+          <div>
+            <div class="detail-name">{{ seg.name }}</div>
+            <div class="detail-sub">
+              <span class="seg-type lg" [class.static]="seg.type === 'static'">{{ seg.type }}</span>
+              <span class="count-badge">{{ seg.memberCount }} members</span>
+              @if (seg.type === 'static' && seg.frozenAt) {
+                <span class="frozen-tag">frozen {{ seg.frozenAt | date:'dd MMM' }}</span>
+              }
+            </div>
+          </div>
+          @if (seg.type === 'static') {
+            <div class="static-actions">
+              <button class="btn btn-indigo" (click)="openMembersEditor()" [disabled]="loading()">
+                Edit Members
+              </button>
+              <button class="btn btn-amber" (click)="refreshStatic(seg.id)" [disabled]="loading()">
+                Refresh Snapshot
+              </button>
+            </div>
+          }
+        </div>
+
+        @if (seg.rules.length) {
+          <div class="section">
+            <div class="section-label">Rules</div>
+            <div class="rules-row">
+              @for (rule of seg.rules; track rule.field) {
+                <span class="rule-pill">{{ ruleLabel(rule) }}</span>
+              }
+            </div>
+          </div>
+        }
+
+        @if (seg.dependsOn.length) {
+          <div class="section">
+            <div class="section-label">Depends On <span class="op-hint">(∩ intersection)</span></div>
+            <div class="rules-row">
+              @for (dep of seg.dependsOn; track dep) {
+                <span class="dep-pill">{{ dep }}</span>
+              }
+            </div>
+          </div>
+        }
+
+        <div class="section">
+          <div class="section-label">
+            Members <span class="count-sm">({{ members().length }})</span>
+            @if (recentDelta(); as d) {
+              <span class="delta-flash">
+                @if (d.added.length) { <span class="added">+{{ d.added.length }}</span> }
+                @if (d.removed.length) { <span class="removed">−{{ d.removed.length }}</span> }
+                just now
+              </span>
+            }
+          </div>
+          <div class="member-table">
+            @for (m of members(); track m.id) {
+              <div class="member-row">
+                <div class="m-info">
+                  <span class="m-name">{{ m.name }}</span>
+                  <span class="m-id">{{ m.id }}</span>
+                </div>
+                <div class="m-stats">
+                  <span>₾{{ m.totalSpent | number }}</span>
+                  <span class="m-txn">{{ m.transactionCount }}×</span>
+                </div>
+              </div>
+            }
+            @empty {
+              <div class="table-empty">No members in this segment</div>
+            }
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="section-label">Delta History</div>
+          <div class="delta-list">
+            @for (d of deltas(); track d._id) {
+              <div class="delta-row">
+                <span class="d-time">{{ d.timestamp | date:'dd/MM HH:mm' }}</span>
+                <div class="d-changes">
+                  @if (d.added?.length) {
+                    <div class="d-group">
+                      <span class="added">+{{ d.added.length }} joined</span>
+                      <span class="d-names">{{ joinNames(d.added) }}</span>
+                    </div>
+                  }
+                  @if (d.removed?.length) {
+                    <div class="d-group">
+                      <span class="removed">−{{ d.removed.length }} left</span>
+                      <span class="d-names">{{ joinNames(d.removed) }}</span>
+                    </div>
+                  }
+                </div>
+              </div>
+            }
+            @empty {
+              <div class="table-empty">No history yet</div>
+            }
+          </div>
+        </div>
+      </div>
+    } @else {
+      <div class="empty-detail">
+        <div class="empty-icon">🧩</div>
+        <div>Select a segment to view details</div>
+      </div>
+    }
+  </div>
+
+  <!-- RIGHT: Live Feed -->
+  <div class="panel feed-panel">
+    <div class="panel-header">
+      <span>Live Delta Feed</span>
+      <span class="live-dot"></span>
+    </div>
+    <div class="feed-list">
+      @for (ev of deltaFeed(); track ev.timestamp + ev.segmentId) {
+        <div class="feed-card">
+          <div class="f-time">{{ ev.timestamp | date:'HH:mm:ss' }}</div>
+          <div class="f-seg">⚡ {{ ev.segmentId }}</div>
+          <div class="f-changes">
+            @if (ev.added.length) { <span class="added">+{{ ev.added.length }}</span> }
+            @if (ev.removed.length) { <span class="removed">−{{ ev.removed.length }}</span> }
+          </div>
+        </div>
+      }
+      @empty {
+        <div class="feed-empty">
+          <div>Waiting for events…</div>
+          <div class="feed-hint">Seed data to start</div>
+        </div>
+      }
+    </div>
+  </div>
+
+</div>
+
+@if (showForm()) {
+  <app-segment-form
+    [segment]="editingSegment()"
+    [allSegments]="segments()"
+    (saved)="onSegmentSaved($event)"
+    (cancelled)="closeForm()" />
+}
+
+@if (showMembersEditor() && selectedSegment()) {
+  <app-static-members
+    [segmentId]="selectedSegment()!.id"
+    [segmentName]="selectedSegment()!.name"
+    [currentMemberIds]="currentMemberIds()"
+    (saved)="onMembersSaved()"
+    (cancelled)="showMembersEditor.set(false)" />
+}
+
+<!-- Campaign Log -->
+<div class="campaign-bar">
+  <span class="camp-label">Campaign Log</span>
+  <div class="camp-entries">
+    @for (entry of campaignLog(); track entry.timestamp + entry.customerId) {
+      <span class="camp-entry" [class.unenroll]="entry.action === 'unenroll'">
+        <span class="camp-action">{{ entry.action === 'enroll' ? '+' : '−' }}</span>
+        <span class="camp-name">{{ entry.customerName }}</span>
+        <span class="camp-seg">{{ entry.segmentId }}</span>
+      </span>
+    }
+    @empty {
+      <span class="camp-empty">Campaign log is empty — simulate transactions to see campaign actions</span>
+    }
+  </div>
+</div>
