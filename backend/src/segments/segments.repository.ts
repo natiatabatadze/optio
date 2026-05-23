@@ -14,23 +14,90 @@ export class SegmentsRepository {
   ) {}
 
   async getMembers(segmentId: string): Promise<Set<string>> {
-    const docs = await this.membershipModel.find({ segmentId })
-    return new Set(docs.map((d: any) => d.customerId))
+    const docs = await this.membershipModel
+      .find({ segmentId }, { customerId: 1, _id: 0 })
+      .lean()
+      .exec()
+    return new Set((docs as any[]).map((d) => d.customerId))
   }
 
-  // For dynamic segments only — called by the recalculation engine.
-  // Static segments must never pass through here; use freezeStaticSnapshot instead.
-  async replaceDynamicMembers(segmentId: string, members: Set<string>) {
-    const seg = await this.segmentModel.findOne({ id: segmentId }, { type: 1 }).lean() as any
-    if (seg?.type === 'static') {
-      throw new Error(`[SegmentsRepository] Refusing to overwrite static segment "${segmentId}". Use freezeStaticSnapshot() for explicit snapshots.`)
+  async getMembersForChunk(segmentId: string, customerIds: string[]): Promise<Set<string>> {
+    if (!customerIds.length) return new Set()
+    const docs = await this.membershipModel
+      .find({ segmentId, customerId: { $in: customerIds } }, { customerId: 1, _id: 0 })
+      .lean()
+      .exec()
+    return new Set((docs as any[]).map((d) => d.customerId))
+  }
+
+  async computeFullDelta(
+    segmentId: string,
+    newMemberIds: string[],
+  ): Promise<{ added: string[]; removed: string[] }> {
+    const result = await this.membershipModel.aggregate([
+      { $match: { segmentId } },
+      { $group: { _id: null, existing: { $addToSet: '$customerId' } } },
+      {
+        $project: {
+          _id: 0,
+          added:   { $setDifference: [newMemberIds, '$existing'] },
+          removed: { $setDifference: ['$existing', newMemberIds] },
+        },
+      },
+    ])
+
+    if (!result.length) return { added: newMemberIds, removed: [] }
+    return result[0] as { added: string[]; removed: string[] }
+  }
+
+  async computeChunkDelta(
+    segmentId: string,
+    customerIds: string[],     // full chunk scope
+    newCandidateIds: string[], // desired members within this chunk
+  ): Promise<{ added: string[]; removed: string[] }> {
+    const result = await this.membershipModel.aggregate([
+      { $match: { segmentId, customerId: { $in: customerIds } } },
+      { $group: { _id: null, existing: { $addToSet: '$customerId' } } },
+      {
+        $project: {
+          _id: 0,
+          added:   { $setDifference: [newCandidateIds, '$existing'] },
+          removed: { $setDifference: ['$existing', newCandidateIds] },
+        },
+      },
+    ])
+
+    if (!result.length) return { added: newCandidateIds, removed: [] }
+    return result[0] as { added: string[]; removed: string[] }
+  }
+
+  async applyChunkDelta(segmentId: string, added: string[], removed: string[]): Promise<void> {
+    const ops: Promise<any>[] = []
+    if (added.length) {
+      ops.push(
+        this.membershipModel.bulkWrite(
+          added.map((customerId) => ({
+            updateOne: {
+              filter: { segmentId, customerId },
+              update: { $setOnInsert: { segmentId, customerId } },
+              upsert: true,
+            },
+          })),
+          { ordered: false },
+        ),
+      )
     }
-    await this.membershipModel.deleteMany({ segmentId })
-    const docs = [...members].map((customerId) => ({ segmentId, customerId }))
-    if (docs.length) await this.membershipModel.insertMany(docs)
+    if (removed.length) {
+      ops.push(this.membershipModel.deleteMany({ segmentId, customerId: { $in: removed } }))
+    }
+    if (ops.length) await Promise.all(ops)
   }
 
-  // Only called for static segments — stores a snapshot of customer data at freeze time.
+  async incrementMemberCount(segmentId: string, delta: number): Promise<void> {
+    if (delta === 0) return
+    await this.segmentModel.updateOne({ id: segmentId }, { $inc: { memberCount: delta } })
+  }
+
   async freezeStaticSnapshot(segmentId: string, members: Set<string>, snapshotMap?: Map<string, any>) {
     await this.membershipModel.deleteMany({ segmentId })
     const docs = [...members].map((customerId) => ({
@@ -43,6 +110,15 @@ export class SegmentsRepository {
 
   async updateMemberCount(segmentId: string, count: number) {
     await this.segmentModel.updateOne({ id: segmentId }, { $set: { memberCount: count } })
+  }
+
+  async countMemberships(segmentIds: string[]): Promise<{ segmentId: string; count: number }[]> {
+    const result = await this.membershipModel.aggregate([
+      { $match: { segmentId: { $in: segmentIds } } },
+      { $group: { _id: '$segmentId', count: { $sum: 1 } } },
+    ])
+    const countMap = new Map((result as any[]).map((r) => [r._id, r.count]))
+    return segmentIds.map((id) => ({ segmentId: id, count: countMap.get(id) ?? 0 }))
   }
 
   async saveDelta(segmentId: string, added: string[], removed: string[]) {

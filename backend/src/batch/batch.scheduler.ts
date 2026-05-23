@@ -42,14 +42,17 @@ export class BatchScheduler {
         return
       }
 
+      const changedFields = await this.redis.smembers('batch:changedFields')
+
       this.logger.log(`🔥 Debounce window closed — flushing batch of ${customers.length} customers`)
-      await this.batchService.processBatch(customers)
+      await this.batchService.processBatch(customers, changedFields.length ? changedFields : undefined)
 
       await this.redis.del('batch:customers')
+      await this.redis.del('batch:changedFields')
       await this.redis.del('batch:dirty')
       await this.redis.del('batch:lock')
       await this.redis.del('batch:last_event_ts')
-      this.logger.log(`✅ Batch complete — Redis keys cleaned up`)
+      this.logger.log(`Batch complete — Redis keys cleaned up`)
 
     } catch (err) {
       this.logger.error('Batch processing failed', err)

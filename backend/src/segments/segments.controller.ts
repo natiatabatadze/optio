@@ -21,7 +21,7 @@ export class SegmentsController {
 
   @Post('recalculate')
   async recalculate() {
-    await this.segmentsService.recalculateAll([])
+    await this.segmentsService.recalculateAll()
     return { ok: true }
   }
 
@@ -29,7 +29,7 @@ export class SegmentsController {
   async create(@Body() body: any) {
     const segment = await this.segmentsService.create(body)
     if (segment.type === 'dynamic') {
-      await this.segmentsService.recalculateAll([])
+      await this.segmentsService.recalculateAll()
     }
     return segment
   }
@@ -43,7 +43,7 @@ export class SegmentsController {
   async update(@Param('id') id: string, @Body() body: any) {
     const segment = await this.segmentsService.update(id, body)
     if (segment?.type === 'dynamic') {
-      await this.segmentsService.recalculateAll([])
+      await this.segmentsService.recalculateAll()
     }
     return segment
   }

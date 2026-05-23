@@ -8,6 +8,12 @@ import { EventsService } from '../events/events.service'
 import { GraphService } from './graph/graph.service'
 import { SegmentsRepository } from './segments.repository'
 
+type GraphCache = {
+  segmentMap: Map<string, any>
+  levels: string[][]
+  fieldIndex: Map<string, string[]>
+}
+
 @Injectable()
 export class SegmentsService {
   private readonly logger = new Logger(SegmentsService.name)
@@ -20,6 +26,62 @@ export class SegmentsService {
     private repo: SegmentsRepository,
   ) {}
 
+  private graphCache: GraphCache | null = null
+  private graphBuildInFlight: Promise<GraphCache> | null = null
+
+  private loadGraph(): Promise<GraphCache> {
+    if (this.graphCache) return Promise.resolve(this.graphCache)
+    return (this.graphBuildInFlight ??= this.buildGraphCache().finally(() => {
+      this.graphBuildInFlight = null
+    }))
+  }
+
+  private async buildGraphCache(): Promise<GraphCache> {
+    const segments = await this.segmentModel.find().lean().exec() as any[]
+    try {
+      this.graphService.build(segments)
+    } catch (err) {
+      this.logger.error('Graph build failed — cache not updated', err)
+      throw err
+    }
+
+    const segmentMap = new Map<string, any>(segments.map((s) => [s.id, s]))
+    const order = this.graphService.getOrder(segments)
+    const levels = this.buildLevels(segmentMap, order)
+
+    const fieldIndex = new Map<string, string[]>()
+    for (const seg of segments) {
+      for (const rule of seg.rules ?? []) {
+        const list = fieldIndex.get(rule.field) ?? []
+        list.push(seg.id)
+        fieldIndex.set(rule.field, list)
+      }
+    }
+
+    this.graphCache = { segmentMap, levels, fieldIndex }
+    return this.graphCache
+  }
+
+  
+  private getAffectedLevels(changedFields: string[]): string[][] {
+    const { fieldIndex, levels } = this.graphCache!
+
+    const direct = [...new Set(changedFields.flatMap((field) => fieldIndex.get(field) ?? []))]
+    if (!direct.length) return []
+
+    const downstream = this.graphService.getAffected(direct)
+    const affected = new Set([...direct, ...downstream])
+
+    return levels
+      .map((level) => level.filter((segId) => affected.has(segId)))
+      .filter((level) => level.length > 0)
+  }
+
+  private invalidateGraphCache() {
+    this.graphCache = null
+    this.graphBuildInFlight = null
+  }
+
   async findAll(): Promise<Segment[]> {
     return this.segmentModel.find().lean().exec() as any
   }
@@ -30,24 +92,28 @@ export class SegmentsService {
 
   async create(data: Partial<Segment>): Promise<Segment> {
     const doc = new this.segmentModel(data)
-    return doc.save() as any
+    const saved = await doc.save()
+    this.invalidateGraphCache()
+    return saved as any
   }
 
   async update(id: string, data: any): Promise<Segment | null> {
     const { id: _id, ...payload } = data
-    return this.segmentModel
+    const result = await this.segmentModel
       .findOneAndUpdate({ id }, { $set: payload }, { new: true })
       .lean()
       .exec() as any
+    this.invalidateGraphCache()
+    return result
   }
 
   async remove(id: string): Promise<void> {
     await this.repo.deleteSegmentData(id)
+    this.invalidateGraphCache()
   }
 
   async seed(): Promise<Segment[]> {
-    await this.segmentModel.deleteMany({})
-
+    await this.repo.clearAll()
     const docs = [
       {
         id: 'active-buyers',
@@ -94,58 +160,17 @@ export class SegmentsService {
         frozenAt: new Date('2024-03-01'),
       },
     ]
-
-    return this.segmentModel.insertMany(docs) as any
-  }
-
-  async recalculateAll(_customerIds: string[]) {
-    const segments = await this.segmentModel.find().lean().exec() as any[]
-    if (!segments.length) return
-
-    const allCustomers = await this.customerModel.find({}).lean().exec() as any[]
-
-    try {
-      this.graphService.build(segments)
-    } catch (err) {
-      console.error('Graph build error:', err)
-      return
-    }
-
-    const order = this.graphService.getOrder(segments)
-    const computedMembers = new Map<string, Set<string>>()
-
-    for (const segId of order) {
-      const segment = segments.find((s) => s.id === segId)
-      if (!segment) continue
-
-      if (segment.type === 'static') {
-        computedMembers.set(segment.id, await this.repo.getMembers(segment.id))
-        continue
-      }
-
-      const oldMembers = await this.repo.getMembers(segment.id)
-      const newMembers = this.evaluateSegment(segment, allCustomers, computedMembers)
-      computedMembers.set(segment.id, newMembers)
-
-      const { added, removed } = this.diff(oldMembers, newMembers)
-
-      await this.repo.replaceDynamicMembers(segment.id, newMembers)
-      await this.repo.updateMemberCount(segment.id, newMembers.size)
-
-      if (added.length || removed.length) {
-        await this.repo.saveDelta(segment.id, added, removed)
-        await this.events.emitSegmentUpdated(segment.id, added, removed)
-      }
-    }
+    const result = await this.segmentModel.insertMany(docs) as any
+    this.invalidateGraphCache()
+    return result
   }
 
   async setStaticMembers(segmentId: string, customerIds: string[]) {
     const segment = await this.segmentModel.findOne({ id: segmentId }).lean().exec() as any
     if (!segment || segment.type !== 'static') throw new Error('Not a static segment')
 
-    const oldMembers = await this.repo.getMembers(segmentId)
     const newMembers = new Set(customerIds)
-    const { added, removed } = this.diff(oldMembers, newMembers)
+    const { added, removed } = await this.repo.computeFullDelta(segmentId, customerIds)
 
     const customers = await this.customerModel.find({ id: { $in: customerIds } }).lean().exec() as any[]
     const snapshotMap = new Map(customers.map((c) => [c.id, c]))
@@ -164,9 +189,7 @@ export class SegmentsService {
 
   async refreshStatic(segmentId: string) {
     const segment = await this.segmentModel.findOne({ id: segmentId }).lean().exec() as any
-    if (!segment || segment.type !== 'static') {
-      throw new Error('Segment not found or not static')
-    }
+    if (!segment || segment.type !== 'static') throw new Error('Segment not found or not static')
 
     const members = await this.repo.getMembers(segmentId)
     const memberIds = [...members]
@@ -178,181 +201,189 @@ export class SegmentsService {
     await this.segmentModel.updateOne({ id: segmentId }, { frozenAt: new Date() })
 
     this.logger.log(`Static snapshot refreshed [${segmentId}]: ${members.size} members with current data`)
-
     return { added: 0, removed: 0 }
   }
 
-  evaluateSegment(
-    segment: any,
-    allCustomers: any[],
-    computedMembers: Map<string, Set<string>>,
-  ): Set<string> {
-    let candidates: Set<string>
+  async recalculateAll() {
+    const { segmentMap, levels } = await this.loadGraph()
+    if (!segmentMap.size) return
 
-    if (segment.dependsOn?.length) {
-      const sets = segment.dependsOn.map(
-        (dep: string) => computedMembers.get(dep) ?? new Set<string>(),
-      )
-      candidates = sets.reduce((acc: Set<string>, s: Set<string>) =>
-        new Set([...acc].filter((x) => s.has(x))),
-      )
-    } else {
-      candidates = new Set(allCustomers.map((c) => c.id))
+    const idDocs = await this.customerModel.find({}, { id: 1, _id: 0 }).lean().exec() as any[]
+    const allIds = idDocs.map((c: any) => c.id)
+    if (!allIds.length) return
+
+    const CHUNK_SIZE = 500
+    this.logger.log(
+      `recalculateAll: ${allIds.length} customers, ${levels.length} dep level(s), ` +
+      `${Math.ceil(allIds.length / CHUNK_SIZE)} chunk(s)`,
+    )
+
+    for (const level of levels) {
+      const dynamic = level
+        .map((segId) => segmentMap.get(segId))
+        .filter((s): s is any => s != null && s.type !== 'static')
+
+      if (!dynamic.length) continue
+
+      for (let i = 0; i < allIds.length; i += CHUNK_SIZE) {
+        const chunk = allIds.slice(i, i + CHUNK_SIZE)
+        const depSets = await this.prefetchDepSets(dynamic, chunk)
+        await Promise.all(dynamic.map((segment) => this.processSegmentChunk(segment, chunk, depSets)))
+      }
     }
 
-    for (const rule of segment.rules ?? []) {
-      candidates = this.applyRule(candidates, rule, allCustomers)
-    }
-
-    return candidates
+    const dynamicIds = [...segmentMap.values()]
+      .filter((s) => s.type !== 'static')
+      .map((s) => s.id)
+    const counts = await this.repo.countMemberships(dynamicIds)
+    await Promise.all(counts.map(({ segmentId, count }) => this.repo.updateMemberCount(segmentId, count)))
   }
 
-  applyRule(candidates: Set<string>, rule: SegmentRule, customers: any[]): Set<string> {
-    const now = new Date()
-    const result = new Set<string>()
+  
+  async recalculateForChunk(customerIds: string[], changedFields?: string[]) {
+    const { segmentMap, levels } = await this.loadGraph()
+    if (!segmentMap.size) return
 
-    for (const id of candidates) {
-      const customer = customers.find((c) => c.id === id)
-      if (!customer) continue
+    const activeLevels = changedFields?.length
+      ? this.getAffectedLevels(changedFields)
+      : levels
 
-      let fieldValue: any = customer[rule.field]
-      const threshold = Number(rule.value)
+    if (!activeLevels.length) return
 
-      if (rule.field === 'lastTransactionDate') {
-        if (!fieldValue) {
-          fieldValue = rule.operator === 'gt' || rule.operator === 'gte' ? 99999 : -1
-        } else {
-          const diffMs = now.getTime() - new Date(fieldValue).getTime()
-          fieldValue = Math.floor(diffMs / 86400000)
-        }
-      }
+    for (const level of activeLevels) {
+      const dynamic = level
+        .map((segId) => segmentMap.get(segId))
+        .filter((s): s is any => s != null && s.type !== 'static')
 
-      let pass = false
-      switch (rule.operator) {
-        case 'gt':  pass = fieldValue > threshold; break
-        case 'gte': pass = fieldValue >= threshold; break
-        case 'lt':  pass = fieldValue < threshold; break
-        case 'lte': pass = fieldValue <= threshold; break
-        case 'eq':  pass = fieldValue == threshold; break
-        case 'ne':  pass = fieldValue != threshold; break
-      }
+      if (!dynamic.length) continue
 
-      if (pass) result.add(id)
+      const depSets = await this.prefetchDepSets(dynamic, customerIds)
+      await Promise.all(
+        dynamic.map((segment) => this.processSegmentChunk(segment, customerIds, depSets)),
+      )
     }
+  }
 
+  
+  private buildLevels(segmentMap: Map<string, any>, order: string[]): string[][] {
+    const levelOf = new Map<string, number>()
+    for (const segId of order) {
+      const seg = segmentMap.get(segId)
+      if (!seg) continue
+      const deps = (seg.dependsOn ?? []) as string[]
+      const level = deps.length
+        ? deps.reduce((max, d) => Math.max(max, levelOf.get(d) ?? 0), 0) + 1
+        : 0
+      levelOf.set(segId, level)
+    }
+    const maxLevel = levelOf.size ? [...levelOf.values()].reduce((a, b) => Math.max(a, b), 0) : 0
+    const result: string[][] = Array.from({ length: maxLevel + 1 }, () => [])
+    for (const [segId, level] of levelOf) result[level].push(segId)
     return result
   }
 
-  async recalculateForChunk(customerIds: string[]) {
-    const segments = await this.segmentModel.find().lean().exec() as any[]
-    if (!segments.length) return
-
-    const customers = await this.customerModel.find({ id: { $in: customerIds } }).lean().exec() as any[]
-    if (!customers.length) return
-
-    try {
-      this.graphService.build(segments)
-    } catch (err) {
-      this.logger.error('Graph build error:', err)
-      return
-    }
-
-    const order = this.graphService.getOrder(segments)
-    const chunkSet = new Set(customerIds)
-
-    const fullMemberSets = new Map<string, Set<string>>()
-
-    for (const segId of order) {
-      const segment = segments.find((s) => s.id === segId)
-      if (!segment) continue
-
-      if (segment.type === 'static') {
-        fullMemberSets.set(segId, await this.repo.getMembers(segId))
-        continue
-      }
-
-      const existingMembers = await this.repo.getMembers(segId)
-
-      let candidates = new Set(customers.map((c) => c.id))
-
-      if (segment.dependsOn?.length) {
-        const parentSets = segment.dependsOn.map(
-          (dep: string) => fullMemberSets.get(dep) ?? new Set<string>(),
-        )
-        candidates = parentSets.reduce(
-          (acc: Set<string>, s: Set<string>) => new Set([...acc].filter((id) => s.has(id))),
-          candidates,
-        )
-      }
-
-      for (const rule of segment.rules ?? []) {
-        candidates = this.applyRule(candidates, rule, customers)
-      }
-
-      const added = [...candidates].filter((id) => !existingMembers.has(id))
-      const removed = customerIds.filter((id) => existingMembers.has(id) && !candidates.has(id))
-
-      const newMembers = new Set([...existingMembers].filter((id) => !chunkSet.has(id)))
-      candidates.forEach((id) => newMembers.add(id))
-      fullMemberSets.set(segId, newMembers)
-
-      if (!added.length && !removed.length) {
-        this.logger.log(`  [${segId}] no changes in this chunk`)
-        continue
-      }
-
-      this.logger.log(`  [${segId}] +${added.length} added / -${removed.length} removed → total ${newMembers.size}`)
-      await this.repo.replaceDynamicMembers(segId, newMembers)
-      await this.repo.updateMemberCount(segId, newMembers.size)
-      await this.repo.saveDelta(segId, added, removed)
-      await this.events.emitSegmentUpdated(segId, added, removed)
-    }
+  private async prefetchDepSets(segments: any[], customerIds: string[]): Promise<Map<string, Set<string>>> {
+    const depIds = [...new Set(segments.flatMap((s) => s.dependsOn ?? []))]
+    if (!depIds.length) return new Map()
+    const entries = await Promise.all(
+      depIds.map(async (dep) => [dep, await this.repo.getMembersForChunk(dep, customerIds)] as const),
+    )
+    return new Map(entries)
   }
+
+  private async processSegmentChunk(segment: any, customerIds: string[], depSets: Map<string, Set<string>>) {
+    let scopedIds = customerIds
+    if (segment.dependsOn?.length) {
+      for (const dep of segment.dependsOn as string[]) {
+        scopedIds = scopedIds.filter((id) => depSets.get(dep)!.has(id))
+      }
+    }
+
+    // Evaluate rules directly in MongoDB — no customer data enters Node.js
+    let candidates: Set<string>
+    const rules: SegmentRule[] = segment.rules ?? []
+    if (scopedIds.length && rules.length) {
+      const docs = await this.customerModel
+        .find({ $and: [{ id: { $in: scopedIds } }, this.buildMongoFilter(rules)] }, { id: 1, _id: 0 })
+        .lean()
+        .exec() as any[]
+      candidates = new Set(docs.map((d: any) => d.id))
+    } else {
+      candidates = new Set(scopedIds)
+    }
+
+    const { added, removed } = await this.repo.computeChunkDelta(
+      segment.id, customerIds, [...candidates],
+    )
+
+    if (!added.length && !removed.length) return
+
+    this.logger.log(`  [${segment.id}] +${added.length} / -${removed.length}`)
+
+    await this.repo.applyChunkDelta(segment.id, added, removed)
+    await this.repo.incrementMemberCount(segment.id, added.length - removed.length)
+    await this.repo.saveDelta(segment.id, added, removed)
+    await this.events.emitSegmentUpdated(segment.id, added, removed)
+  }
+
+  private buildMongoFilter(rules: SegmentRule[]): Record<string, any> {
+    const opMap: Record<string, string> = {
+      gt: '$gt', gte: '$gte', lt: '$lt', lte: '$lte', eq: '$eq', ne: '$ne',
+    }
+    const dateFlip: Record<string, string> = {
+      gt: '$lt', gte: '$lte', lt: '$gt', lte: '$gte', eq: '$eq', ne: '$ne',
+    }
+
+    const conditions = rules.map((rule) => {
+      const val = Number(rule.value)
+      if (rule.field === 'lastTransactionDate') {
+        const cutoff = new Date(Date.now() - val * 86_400_000)
+        return { lastTransactionDate: { [dateFlip[rule.operator]]: cutoff } }
+      }
+      return { [rule.field]: { [opMap[rule.operator]]: val } }
+    })
+
+    return conditions.length === 1 ? conditions[0] : { $and: conditions }
+  }
+
 
   @Cron(CronExpression.EVERY_DAY_AT_MIDNIGHT)
   async expireInactiveCustomers() {
-    const inactivityDays = await this.getInactivityThreshold()
-    if (inactivityDays === null) {
-      await this.recalculateAll([])
-      return
-    }
+    const { segmentMap } = await this.loadGraph()
+    const inactivityDays = this.getInactivityThreshold(segmentMap)
+    if (inactivityDays === null) return
 
     const cutoff = new Date()
     cutoff.setDate(cutoff.getDate() - inactivityDays)
 
     const expired = await this.customerModel
-      .find({ isActive: true, lastTransactionDate: { $lt: cutoff } })
+      .find({ isActive: true, lastTransactionDate: { $lt: cutoff } }, { id: 1, _id: 0 })
       .lean()
       .exec() as any[]
 
     if (!expired.length) return
 
+    const expiredIds = expired.map((c: any) => c.id)
     await this.customerModel.updateMany(
-      { id: { $in: expired.map((c: any) => c.id) } },
+      { id: { $in: expiredIds } },
       { $set: { isActive: false } },
     )
 
-    this.logger.log(
-      `Expired ${expired.length} customer(s) past ${inactivityDays}-day threshold: ` +
-      expired.map((c: any) => c.name).join(', '),
-    )
-    await this.recalculateAll([])
+    this.logger.log(`Expired ${expired.length} customer(s) past ${inactivityDays}-day threshold`)
+    await this.recalculateAll()
   }
 
-  private async getInactivityThreshold(): Promise<number | null> {
-    const segments = await this.segmentModel.find({ type: 'dynamic' }).lean().exec() as any[]
-    const days = segments
-      .flatMap((s: any) => s.rules ?? [])
-      .filter((r: any) => r.field === 'lastTransactionDate' && (r.operator === 'lt' || r.operator === 'lte'))
-      .map((r: any) => Number(r.value))
-
-    return days.length ? Math.min(...days) : null
-  }
-
-  diff(oldSet: Set<string>, newSet: Set<string>): { added: string[]; removed: string[] } {
-    return {
-      added: [...newSet].filter((x) => !oldSet.has(x)),
-      removed: [...oldSet].filter((x) => !newSet.has(x)),
+  private getInactivityThreshold(segmentMap: Map<string, any>): number | null {
+    const days: number[] = []
+    for (const seg of segmentMap.values()) {
+      if (seg.type !== 'dynamic') continue
+      for (const rule of seg.rules ?? []) {
+        if (rule.field === 'lastTransactionDate' && (rule.operator === 'lt' || rule.operator === 'lte')) {
+          days.push(Number(rule.value))
+        }
+      }
     }
+    return days.length ? days.reduce((min, d) => Math.min(min, d), Infinity) : null
   }
+
 }

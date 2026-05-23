@@ -45,7 +45,7 @@ export class CustomersController {
   async seed() {
     const customers = await this.customersService.seed()
     const ids = customers.map((c: any) => c.id)
-    await this.segmentsService.recalculateAll(ids)
+    await this.segmentsService.recalculateAll()
     return { count: customers.length, message: 'Seeded and recalculated' }
   }
 
@@ -54,15 +54,15 @@ export class CustomersController {
     const ids = await this.customersService.updateBulk(600)
     if (!ids.length) return { count: 0, message: 'No customers found. Seed first.' }
     this.logger.log(`📥 Enqueuing ${ids.length} customer updates into batch (debounce window starts)`)
-    await this.batchService.enqueueCustomerUpdates(ids)
-    this.logger.log(`✅ All ${ids.length} IDs in Redis set — waiting for debounce to close`)
+    await this.batchService.enqueueCustomerUpdates(ids, ['lastTransactionDate', 'totalSpent', 'transactionCount'])
+    this.logger.log(`All ${ids.length} IDs in Redis set — waiting for debounce to close`)
     return { count: ids.length, message: `${ids.length} updates enqueued — batch processes after 3s debounce` }
   }
 
   @Post('simulate-bulk')
   async simulateBulk() {
     const ids = await this.customersService.simulateBulk(1000)
-    await this.segmentsService.recalculateAll(ids)
+    await this.segmentsService.recalculateAll()
     return { count: ids.length, message: `${ids.length} customers added and segments recalculated` }
   }
 
@@ -71,8 +71,8 @@ export class CustomersController {
     this.logger.log('🚀 Starting 20K customer import...')
     const t0 = Date.now()
     const ids = await this.customersService.simulateBulk(20000)
-    this.logger.log(`✅ Inserted ${ids.length} customers in ${Date.now() - t0}ms — starting recalculation`)
-    await this.segmentsService.recalculateAll(ids)
+    this.logger.log(`Inserted ${ids.length} customers in ${Date.now() - t0}ms — starting recalculation`)
+    await this.segmentsService.recalculateAll()
     return { count: ids.length, message: `${ids.length} customers added and segments recalculated` }
   }
 
@@ -82,8 +82,8 @@ export class CustomersController {
     const t0 = Date.now()
     const ids = await this.customersService.updateBulk(20000)
     if (!ids.length) return { count: 0, message: 'No customers found. Seed first.' }
-    this.logger.log(`✅ Updated ${ids.length} customers in ${Date.now() - t0}ms — enqueuing into batch`)
-    await this.batchService.enqueueCustomerUpdates(ids)
+    this.logger.log(`Updated ${ids.length} customers in ${Date.now() - t0}ms — enqueuing into batch`)
+    await this.batchService.enqueueCustomerUpdates(ids, ['lastTransactionDate', 'totalSpent', 'transactionCount'])
     this.logger.log(`📥 ${ids.length} IDs in Redis set — waiting for debounce to close`)
     return { count: ids.length, message: `${ids.length} updates enqueued — batch processes after 3s debounce` }
   }
@@ -96,7 +96,7 @@ export class CustomersController {
     const customer = customers[idx] as any
     const amount = Math.floor(Math.random() * 2500) + 500
     await this.customersService.simulateTransaction(customer.id, amount)
-    await this.segmentsService.recalculateAll([customer.id])
+    await this.segmentsService.recalculateAll()
     return { customerId: customer.id, customerName: customer.name, amount }
   }
 
